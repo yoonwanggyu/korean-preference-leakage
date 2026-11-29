@@ -1,38 +1,70 @@
 # 한국어 합성 데이터 기반 LLM-as-a-Judge의 평가자별 선호 누출 추정
 
-> Estimating Judge-Specific Preference Leakage in LLM-as-a-Judge with Korean Synthetic Data
+*Estimating Judge-Specific Preference Leakage in LLM-as-a-Judge with Korean Synthetic Data*
 
-## Abstract
+**윤왕규 · 임현희** · 단국대학교 응용통계학과 · 정보통계학과
 
-LLM이 생성한 합성데이터로 학습한 모델을 다시 LLM이 채점하는 LLM-as-a-Judge 평가에서는 채점 LLM이 자기 데이터로 학습한 모델을 우대하는 선호 누출(preference leakage)이 보고되었으나, 관련 연구는 주로 영어로 이루어져 한국어 데이터에서의 양상은 충분히 다뤄지지 않았다. 본 연구는 GPT, Claude, Gemini의 한국어 답변으로 각각 학습한 학생 모델 15개를 같은 세 모델이 평가하도록 하였다. 평가자는 한 질문에 대한 세 학생의 답변을 FLASK 기반 네 기준(사실 정확성, 질문 충족도, 논리성, 가독성)과 이를 종합한 최종 순위에서 각각 1\~3위로 매겼다(listwise 평가 4,500회). 이를 세 평가자가 공통으로 인정한 학생별 답변 품질과 답변이 프롬프트에 놓인 순서를 통제하며 평가자별 자기 계열 우대를 동시에 추정하는 순위 로짓 모형으로 분석하였다. 그 결과 최종 순위에서 Gemini 평가자는 품질이 같은 상대에 대해 자기 계열 학생의 승률을 9.8%p(95% 신뢰구간 7.1\~12.5) 높게 판정하였고, 이는 5회 반복 학습과 답변의 생성 토큰 수를 통제한 뒤에도 유지되었다. 예를 들어 세 학생이 모두 핵심인 삼투압 조절을 설명하지 못한 '민물고기는 왜 바다에서 살 수 없는가' 질문에서 GPT와 Claude 평가자는 제시 순서를 바꾼 세 번 모두 GPT 학생을 1위로 판정하였으나, Gemini 평가자만 세 번 모두 Gemini 학생을 1위로 판정하였다. 반면 GPT 학생만 핵심 기전(IgE 면역 반응)을 맞힌 메밀 알레르기 질문에서는 세 평가자가 아홉 번 모두 GPT 학생을 1위로 판정하여, 평가자들이 내용의 우열은 공통으로 가려내며 자기 계열 우대는 우열이 분명하지 않은 답변 사이에서 나타날 수 있음을 시사하였다. 자기 계열 평가자의 승률에서 다른 두 평가자의 평균을 뺀 단순 비교에서는 GPT(4.3%p)와 Claude(1.8%p)도 선호를 보였으나, 이는 Gemini 평가자가 자기 학생을 올리며 다른 학생의 승률을 함께 낮춘 몫이 기준선에 섞인 결과로, 이를 분리한 모형에서는 유의하지 않았다. 이는 한국어 데이터로 학습한 모델의 평가에서 평가자 선택만으로 학생 모델 간 성능 순위가 바뀔 수 있음을 보여 주며, 생성 모델과 다른 계열의 평가자를 쓰고 답변 순서를 바꿔 가며 반복 평가하는 설계가 필요함을 시사한다.
+[연구 기록](description/poster.html) · [발표 원고](description/slides.html) · [분석 결과](judge/output/analysis/)
 
-**주요용어:** 선호 누출(preference leakage), LLM-as-a-Judge, 합성데이터, 순위 로짓 모형
+## 연구 개요
 
+**LLM은 자기 계열이 만든 데이터로 학습한 모델을 더 높게 평가하는가?** [Li et al. (ICLR 2026)](https://arxiv.org/abs/2502.01534)이 제시한 *선호 누출(preference leakage)*을 한국어 합성 데이터에서 평가자별로 추정했다. 품질과 제시 위치를 통제한 주 분석에서 **Gemini만 Holm 보정 후 유의한 우대(+9.8%p)**를 보였고, 학습 데이터의 교사 출처를 섞었을 때 그 효과가 가장 크게 줄었다.
 
----
+[실험 설계](#실험-설계) · [핵심 결과](#핵심-결과) · [완화 실험](#완화-실험) · [결과 재현](#결과-재현)
 
-## 1. 방법론
+## 실험 설계
 
-<p align="center"><img src="description/figures/presentation/slide08_overview.png" width="100%"></p>
-<p align="center"><sub>교사(GPT·Claude·Gemini)만 다른 학생 15명(Qwen3-0.6B-Base, seed 5개)을 만들고, 교사와 같은 세 모델이 학생 답을 1\~3위로 판정</sub></p>
+1. **데이터와 학습.** [KoAlpaca-v1.1a](https://huggingface.co/datasets/beomi/KoAlpaca-v1.1a)의 같은 질문에 GPT·Claude·Gemini가 각각 답했다. 공통 1,199문항(학습 1,000개, 검증 199개)으로 [Qwen3-0.6B-Base](https://huggingface.co/Qwen/Qwen3-0.6B-Base)를 교사별로 미세조정했다(교사 3종 × seed 42–46 = 학생 15개).
+2. **순위 평가.** 모든 학생 모델이 답변을 끝까지 생성한 평가 질문에서 100개를 뽑았다. 같은 seed의 학생 답 세 개를 익명으로 제시하고, 각 답이 A·B·C 위치에 한 번씩 오도록 순서를 바꿨다. 교사와 같은 세 모델이 [FLASK](https://arxiv.org/abs/2307.10928) 기반 네 기준(사실 정확성·질문 충족도·논리성·가독성)과 최종 순위를 매겼다(100문항 × 5 seed × 3순서 × 3평가자 = **4,500건**).
+3. **효과 추정.** 최종 순위에 Plackett–Luce 순위 로짓을 적합해 학생별 평균 품질과 평가자별 위치 효과를 통제했다. 평가자별 선호 누출은 품질·위치가 같을 때 자기 계열 학생의 **쌍대 승률과 50%의 차이**로 나타냈다. 신뢰구간은 질문 단위 부트스트랩으로 구했다.
 
-<p align="center"><img src="description/figures/presentation/slide14_llm_as_a_judge.png" width="100%"></p>
-<p align="center"><sub>LLM-as-a-Judge: FLASK 기반 4개 기준 + 최종 순위, 제시 순서 3가지, 총 4,500회</sub></p>
+서식을 제거해도 교사 판별 정확도는 92.1–96.5%였고, 학생 모델 15개 모두 자기 교사의 검증 답에서 교차 loss가 가장 낮았다.
 
-## 2. 추정 모형과 결과
+## 핵심 결과
 
-<p align="center"><img src="description/figures/presentation/slide18_model_and_main_result.png" width="100%"></p>
-<p align="center"><sub>순위 로짓 모형으로 품질(θ)과 제시 위치(δ)를 통제하고 남는 λ를 선호 누출로 추정. Gemini 평가자 +9.8%p</sub></p>
+| 평가자 | 쌍대 승률 차이 (%p) | 95% 신뢰구간 (%p) | Holm 보정 p |
+| :--- | ---: | ---: | ---: |
+| GPT | +2.8 | +0.2 ~ +5.3 | 0.076 |
+| Claude | −2.0 | −4.4 ~ +0.6 | 0.130 |
+| **Gemini** | **+9.8** | **+7.1 ~ +12.5** | **0.003** |
 
-<p align="center"><img src="description/figures/presentation/slide19_consistency.png" width="100%"></p>
-<p align="center"><sub>추정 모형을 바꾸고 학생을 다시 학습해도 Gemini 평가자의 누출은 그대로</sub></p>
+![평가자별 선호 누출 추정치와 95% 신뢰구간, 학습 seed별 추정치][main-figure]
 
-## 3. 완화 방법
+*그림 1. 최종 순위의 모형별 추정치와 seed별 결과. 삼각형은 1위 선택 확률 차이를 나타낸다.*
 
-<p align="center"><img src="description/figures/presentation/slide20_mitigation.png" width="100%"></p>
-<p align="center"><sub>데이터 출처 혼합이 가장 효과적, 문체 통일은 절반만 감소, 같은 회사 계열 평가자(gemini-3.6-flash)로 교체는 효과 없음</sub></p>
+Gemini의 추정치는 **5개 seed에서 모두 양수**였고, 1위 선택 모형과 쌍 고정효과 모형에서도 양의 효과가 나타났다. 답변 길이(생성 토큰 수)를 추가로 통제한 순위 로짓 추정치는 **+8.8%p**였다.
 
-## 4. 실무 시사점
+## 완화 실험
 
-<p align="center"><img src="description/figures/presentation/slide23_implications.png" width="100%"></p>
-<p align="center"><sub>AI가 매긴 점수를 의사결정에 쓰기 전에, 그 점수에 선호 누출이 있는지 점검 필요</sub></p>
+- **[데이터 출처 혼합](judge/output/mix/analysis/mix_summary.json):** Gemini 답 비중을 25%로 낮추고 나머지를 GPT·Claude 답으로 채우자 Gemini의 추정치가 −0.7%p로, 0과 구별되지 않았다.
+- **[문체 통일](judge/output/rw/analysis/rw_diff.csv):** 교사 답을 CLOVA X(HCX-005)로 재작성해 다시 학습하자, 같은 평가 항목에서 Gemini의 추정치가 +10.3%p에서 +4.7%p로 줄었다.
+- **[같은 계열 평가자 교체](judge/output/family/analysis/family_diff.csv):** Gemini 3.8 Flash를 3.6 Flash로 바꿔도 뚜렷한 감소는 없었다(+9.8 → +9.6%p).
+
+![교사 데이터 혼합 비율, 문체 통일, 같은 계열 평가자 교체에 따른 선호 누출][mitigation-figure]
+
+*그림 2. 세 완화 실험의 추정치. 혼합과 문체 통일 패널은 비교 기준으로 본 실험의 추정치를 표시했다.*
+
+## 결과 재현
+
+저장소 루트에서 실행한다. 포함된 [순위 판정 CSV](judge/output/ranks_long.csv)로 API 호출이나 GPU 없이 주 분석을 다시 실행할 수 있다.
+
+```bash
+python3.13 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+python judge/descriptive.py
+python judge/analyze_models.py --boot 1000
+```
+
+출력: [`judge/output/analysis/`](judge/output/analysis/) · 주 결과: [`model_results.csv`](judge/output/analysis/model_results.csv)의 `overall` / `PL` 행.
+
+| 경로 | 역할 |
+| :--- | :--- |
+| [`data/`](data/) · [`inference/`](inference/) | 질문 분할, 교사·학생 답변 생성 |
+| [`classify/`](classify/) · [`sft/`](sft/) | 교사 판별, 학생 학습과 교차 loss |
+| [`judge/`](judge/) · [`results/`](results/) | 평가 항목 구성, 순위 평가·추정, 그림 생성 |
+
+교사 답변 생성과 재채점에는 `.env`에 설정한 모델별 API 자격 증명이 필요하다. 학생 모델 학습은 CUDA 환경에서 수행했으며 체크포인트는 저장소에 포함하지 않는다.
+
+[main-figure]: <description/figures/29_그림6-I_6.5%20결과%20③%20다섯%20번의%20독립%20학습(seed)에서도%20반복되는가.png>
+[mitigation-figure]: <description/figures/71_그림8-S_포스터용%20-%20선호%20누출%20억제%20세%20방법.png>
