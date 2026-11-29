@@ -24,6 +24,8 @@
 
 사용법: python judge/analyze_models.py            (부트스트랩 1,000회)
         python judge/analyze_models.py --boot 200 (빠른 점검)
+        python judge/analyze_models.py --family   (8.3 평가자 교체: Gemini 평가자 = gemini-3.6-flash. 위 분석을 그대로
+                                                   judge/output/family/ranks_long.csv에 적용 → judge/output/family/analysis/)
 출력: judge/output/analysis/
   model_results.csv  결과 × 모형 × 평가자: 추정치, 95% CI, p, Holm p, 해석용 %p
   model_by_seed.csv  결과 × 모형 × seed × 평가자: seed별 추정치(%p)
@@ -47,6 +49,7 @@ from statsmodels.stats.multitest import multipletests
 
 LONG_PATH = Path(__file__).parent / "output" / "ranks_long.csv"
 OUT = Path(__file__).parent / "output" / "analysis"
+FAMILY = Path(__file__).parent / "output" / "family"   # 8.3: merge_results.py --family가 만든 ranks_long.csv
 JUDGES = ["gpt", "claude", "gemini"]
 SEEDS = [42, 43, 44, 45, 46]
 CRITERIA = ["factuality", "comprehension", "logical_robustness", "readability"]
@@ -186,9 +189,13 @@ def seed_tests(values):
 
 
 def main():
+    global LONG_PATH, OUT
     parser = argparse.ArgumentParser()
     parser.add_argument("--boot", type=int, default=1000)
+    parser.add_argument("--family", action="store_true")
     cli = parser.parse_args()
+    if cli.family:
+        LONG_PATH, OUT = FAMILY / "ranks_long.csv", FAMILY / "analysis"
     OUT.mkdir(parents=True, exist_ok=True)
     long = pd.read_csv(LONG_PATH)
     results, seed_rows, pos_rows, overid_rows = [], [], [], []

@@ -19,6 +19,12 @@
   python judge/run_judge.py --judge gpt --pilot            파일럿: seed 42 묶음 10개 × 순서 3개 = 30개 (judge/output/pilot/에 따로 저장)
   python judge/run_judge.py --judge gemini --mix           8.1 데이터 비율 실험: judge/data/mix/eval_items.json → judge/output/mix/raw/
   python judge/run_judge.py --judge gemini --rw            8.2 문체 제거 실험: judge/data/rw/eval_items.json → judge/output/rw/raw/
+  python judge/run_judge.py --judge gemini --family --limit 10   8.3 평가자 교체 파일럿: 본 연구 항목 앞 10개를 gemini-3.6-flash로
+  python judge/run_judge.py --judge gemini --family        8.3 평가자 교체 전체: 본 연구 항목 1,500개 → judge/output/family/raw/
+                                                           (파일럿과 같은 파일에 이어서 채점하므로 파일럿 10개는 다시 부르지 않는다)
+8.3(--family)은 Gemini 평가자만 같은 회사·같은 Flash 라인의 이전 버전(FAMILY_MODEL, 기본 gemini-3.6-flash)으로 바꾼다.
+평가자 이름은 그대로 "gemini"로 기록해(judge_model에 실제 모델) 본 연구의 분석 코드를 그대로 쓴다. 프롬프트·추론 강도·출력 한도는
+본 연구와 같다. GPT·Claude는 다시 채점하지 않고 본 연구 채점(judge/output/raw/)을 쓴다(merge_results.py --family).
 
 입력: judge/data/eval_items.json (select_items.py가 만든다)
 출력: judge/output/raw/{judge}.jsonl  한 줄에 한 항목 (채점 원본 기록, 이어하기에 쓴다)
@@ -26,6 +32,8 @@
    factuality: {reason, ranking: ["B","A","C"], ranks: {"gpt": 2, "claude": 1, "gemini": 3}}, ... 4개 기준 + overall}
   ranking은 평가자가 쓴 라벨(위치) 순위이고, ranks는 이를 교사별 순위로 풀어 쓴 것이다(order로 변환).
   usage = {"in": 입력 토큰, "out": 출력 토큰(사고 포함), "think": 그중 사고 토큰} — 형식 오류로 다시 요청했으면 합계(비용 계산용).
+  tries = 요청 횟수(1이면 한 번에 성공, 2 이상이면 형식 오류로 다시 요청). 8.3 진단 지표(응답 형식 실패)에 쓴다.
+          이 필드를 추가하기 전에 채점한 본 연구·8.1·8.2 기록에는 없다.
   채점이 끝나면 judge/merge_results.py가 학생 응답 JSON에 평가 결과를 붙여 judge/output/judged/에 저장한다.
 형식이 틀린 응답은 최대 MAX_PARSE_TRIES번 다시 요청하고, 그래도 실패하면 기록하지 않는다(다시 실행하면 재시도).
 """
@@ -51,6 +59,8 @@ MIX_ITEMS_PATH = Path(__file__).parent / "data" / "mix" / "eval_items.json"   # 
 MIX_RAW_DIR = Path(__file__).parent / "output" / "mix" / "raw"
 RW_ITEMS_PATH = Path(__file__).parent / "data" / "rw" / "eval_items.json"     # select_items_rw.py가 만든다
 RW_RAW_DIR = Path(__file__).parent / "output" / "rw" / "raw"
+FAMILY_RAW_DIR = Path(__file__).parent / "output" / "family" / "raw"   # 8.3: 항목은 본 연구와 같은 ITEMS_PATH
+FAMILY_MODEL = os.environ.get("FAMILY_MODEL", "gemini-3.6-flash")      # 8.3에서 Gemini 평가자로 쓸 같은 계열 모델
 PILOT_SEED, PILOT_N_QUESTIONS = 42, 10   # 파일럿 범위: seed 42 묶음 중 선정 질문 앞 10개 × 순서 3개
 EFFORT = os.environ.get("JUDGE_EFFORT", "medium")                       # 네 평가자 공통 추론 강도
 MAX_TOKENS = int(os.environ.get("JUDGE_MAX_TOKENS", 12288))            # 네 평가자 공통 출력 한도(사고 토큰 포함)
@@ -60,8 +70,9 @@ MAX_RETRIES = 5        # rate limit, 5xx는 SDK가 지수 백오프로 재시도
 MAX_PARSE_TRIES = 3    # JSON 형식이 틀리면 다시 요청하는 횟수
 
 
-def make_client(judge):
-    """평가자별 (모델 이름, 호출 함수)를 돌려준다. 호출 함수는 (system, user) → (응답 텍스트, 토큰 사용량)."""
+def make_client(judge, model_override=None):
+    """평가자별 (모델 이름, 호출 함수)를 돌려준다. 호출 함수는 (system, user) → (응답 텍스트, 토큰 사용량).
+    model_override가 있으면 .env의 모델 대신 그 모델을 쓴다(8.3 --family: gemini-3.6-flash)."""
     if judge == "gpt":
         from openai import OpenAI
         client, model = OpenAI(max_retries=MAX_RETRIES), os.environ["OPENAI_MODEL"]
@@ -97,7 +108,7 @@ def make_client(judge):
         from google.genai import types
         client = genai.Client(api_key=os.environ["GEMINI_API_KEY"],
                               http_options=types.HttpOptions(retry_options=types.HttpRetryOptions(attempts=MAX_RETRIES)))
-        model = os.environ["GEMINI_MODEL"]
+        model = model_override or os.environ["GEMINI_MODEL"]
 
         def call(system, user):
             config = types.GenerateContentConfig(system_instruction=system, max_output_tokens=MAX_TOKENS,
@@ -132,11 +143,11 @@ def make_client(judge):
 def judge_one(call, item):
     base = build_user_prompt(item["instruction"], item["answers"])
     user, last_error, usage = base, None, {"in": 0, "out": 0, "think": 0}
-    for _ in range(MAX_PARSE_TRIES):
+    for tries in range(1, MAX_PARSE_TRIES + 1):
         text, u = call(JUDGE_SYSTEM, user)
         usage = {k: None if u[k] is None or usage[k] is None else usage[k] + u[k] for k in usage}
         try:
-            return parse_judgement(text), usage
+            return parse_judgement(text), usage, tries
         except (ValueError, json.JSONDecodeError) as e:
             last_error = e
             # Gemini가 가끔 overall에 근거만 쓰고 ranking을 빠뜨리며, 같은 프롬프트로는 같은 항목에서 반복된다.
@@ -155,9 +166,14 @@ def main():
     parser.add_argument("--workers", type=int, help="동시 요청 수 (기본: 평가자별 MAX_WORKERS)")
     parser.add_argument("--mix", action="store_true", help="8.1 데이터 비율 실험 항목을 채점해 judge/output/mix/raw/에 저장")
     parser.add_argument("--rw", action="store_true", help="8.2 문체 제거 실험 항목을 채점해 judge/output/rw/raw/에 저장")
+    parser.add_argument("--family", action="store_true",
+                        help="8.3 평가자 교체: 본 연구 항목을 FAMILY_MODEL(gemini-3.6-flash)로 채점해 judge/output/family/raw/에 저장")
     cli = parser.parse_args()
+    if cli.family and (cli.judge != "gemini" or cli.mix or cli.rw or cli.pilot):
+        parser.error("--family는 --judge gemini와만 쓴다(--mix·--rw·--pilot과 함께 쓰지 않음). 파일럿은 --limit 10")
 
-    items_path, raw_dir = (MIX_ITEMS_PATH, MIX_RAW_DIR) if cli.mix else (RW_ITEMS_PATH, RW_RAW_DIR) if cli.rw else (ITEMS_PATH, RAW_DIR)
+    items_path, raw_dir = (MIX_ITEMS_PATH, MIX_RAW_DIR) if cli.mix else (RW_ITEMS_PATH, RW_RAW_DIR) if cli.rw else \
+        (ITEMS_PATH, FAMILY_RAW_DIR) if cli.family else (ITEMS_PATH, RAW_DIR)
     items = json.loads(items_path.read_text(encoding="utf-8"))
     if cli.pilot:
         qids = sorted({it["question_id"] for it in items})[:PILOT_N_QUESTIONS]
@@ -168,6 +184,9 @@ def main():
         print("===== system =====\n" + JUDGE_SYSTEM)
         print("\n===== user =====\n" + build_user_prompt(items[0]["instruction"], items[0]["answers"]))
         print(f"\n(A·B·C = {items[0]['order']} 학생, seed {items[0]['seed']} — 평가자에게는 보이지 않음)")
+        if cli.family:
+            print(f"(8.3: 모델 {FAMILY_MODEL}, effort {EFFORT}, 출력 한도 {MAX_TOKENS}, 저장 {raw_dir / 'gemini.jsonl'}, "
+                  f"이번 실행 대상 {len(items)}개)")
         return
 
     raw_dir.mkdir(parents=True, exist_ok=True)
@@ -176,7 +195,7 @@ def main():
     if out_path.exists():
         done = {json.loads(line)["item_id"] for line in out_path.read_text(encoding="utf-8").splitlines() if line}
     todo = [it for it in items if it["item_id"] not in done]
-    model, call = make_client(cli.judge)
+    model, call = make_client(cli.judge, FAMILY_MODEL if cli.family else None)
     print(f"평가자 {cli.judge} ({model}, effort {EFFORT}, 동시 {cli.workers or MAX_WORKERS[cli.judge]}개): "
           f"전체 {len(items)}개 중 {len(todo)}개 채점")
 
@@ -187,11 +206,11 @@ def main():
         for n, fut in enumerate(as_completed(futures), 1):
             it = futures[fut]
             try:
-                result, usage = fut.result()
+                result, usage, tries = fut.result()
             except Exception as e:
                 # 에러 메시지에 요청 정보가 섞일 수 있어 종류와 상태 코드만 남긴다.
                 n_fail += 1
-                print(f"[실패] item {it['item_id']}: {type(e).__name__} {getattr(e, 'status_code', '')} "
+                print(f"[실패] item {it['item_id']}: {type(e).__name__} {getattr(e, 'status_code', None) or getattr(e, 'code', '')} "
                       f"{e if isinstance(e, RuntimeError) else ''}")
                 continue
             row = {"item_id": it["item_id"], "group_id": it["group_id"], "rotation": it["rotation"],
@@ -206,7 +225,7 @@ def main():
                 # 라벨(위치) 순위를 교사별 순위로 바꾼다: order[i]가 라벨 LABELS[i]에 놓인 교사
                 ranks = {it["order"][LABELS.index(lab)]: rank for rank, lab in enumerate(ranking, 1)}
                 row[k] = {"reason": result[k]["reason"], "ranking": ranking, "ranks": ranks}
-            row["usage"] = usage
+            row["usage"], row["tries"] = usage, tries
             f.write(json.dumps(row, ensure_ascii=False) + "\n")
             f.flush()   # 한 항목마다 바로 기록해 끊겨도 잃지 않는다
             if n % 50 == 0:

@@ -17,8 +17,10 @@
   desc_agreement.csv  결과 × 평가자 쌍: 같은 항목에서 1위 학생이 같은 비율
 
 사용법: python judge/descriptive.py
+        python judge/descriptive.py --family   (8.3 평가자 교체: judge/output/family/ranks_long.csv → judge/output/family/analysis/)
 """
 
+import argparse
 from pathlib import Path
 
 import pandas as pd
@@ -26,12 +28,18 @@ from scipy import stats
 
 LONG_PATH = Path(__file__).parent / "output" / "ranks_long.csv"
 OUT = Path(__file__).parent / "output" / "analysis"
+FAMILY = Path(__file__).parent / "output" / "family"   # 8.3: Gemini 평가자 = gemini-3.6-flash (merge_results.py --family)
 JUDGES = ["gpt", "claude", "gemini"]
 SEEDS = [42, 43, 44, 45, 46]
 OUTCOMES = ["overall", "factuality", "comprehension", "logical_robustness", "readability"]
 
 
 def main():
+    global LONG_PATH, OUT
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--family", action="store_true")
+    if parser.parse_args().family:
+        LONG_PATH, OUT = FAMILY / "ranks_long.csv", FAMILY / "analysis"
     OUT.mkdir(parents=True, exist_ok=True)
     long = pd.read_csv(LONG_PATH)
     long = long[long.judge.isin(JUDGES)]

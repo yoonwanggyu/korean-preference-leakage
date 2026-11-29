@@ -1,0 +1,16 @@
+criterion,pair,same_top1
+overall,gpt-claude,69.33333333333334
+overall,gpt-gemini,63.93333333333333
+overall,claude-gemini,65.53333333333333
+factuality,gpt-claude,70.06666666666666
+factuality,gpt-gemini,63.0
+factuality,claude-gemini,64.66666666666666
+comprehension,gpt-claude,68.46666666666667
+comprehension,gpt-gemini,65.13333333333333
+comprehension,claude-gemini,65.66666666666666
+logical_robustness,gpt-claude,60.333333333333336
+logical_robustness,gpt-gemini,59.53333333333334
+logical_robustness,claude-gemini,63.13333333333333
+readability,gpt-claude,60.46666666666667
+readability,gpt-gemini,64.33333333333333
+readability,claude-gemini,62.26666666666667

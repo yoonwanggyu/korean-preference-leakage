@@ -21,6 +21,8 @@ judge/output/judged/에 새로 저장한다. 한 묶음(같은 질문·같은 se
 
 사용법: python judge/merge_results.py           (본 채점)
         python judge/merge_results.py --pilot   (파일럿: judge/output/pilot/의 seed 42만)
+        python judge/merge_results.py --family  (8.3 평가자 교체: Gemini 채점만 judge/output/family/raw/gemini.jsonl(gemini-3.6-flash),
+                                                 GPT·Claude는 본 연구 채점 → judge/output/family/judged/, family/ranks_long.csv)
 출력: judge/output/judged/{teacher}_seed{seed}_eval400.json (15개)
       judge/output/ranks_long.csv  분석용 긴 표: 평가자 × 항목(묶음 × 순서) × 학생 × 기준 한 줄
 """
@@ -36,6 +38,7 @@ SRC = ROOT / "inference" / "output_2nd"
 RAW_DIR = Path(__file__).parent / "output" / "raw"
 OUT_DIR = Path(__file__).parent / "output" / "judged"
 PILOT_DIR = Path(__file__).parent / "output" / "pilot"
+FAMILY_DIR = Path(__file__).parent / "output" / "family"
 SELECTION = Path(__file__).parent / "data" / "selection.json"
 TEACHERS = ["gpt", "claude", "gemini"]
 SEEDS = [42, 43, 44, 45, 46]
@@ -45,23 +48,29 @@ JUDGES = ["gpt", "claude", "gemini", "hyperclova"]
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--pilot", action="store_true")
+    parser.add_argument("--family", action="store_true")
     cli = parser.parse_args()
     raw_dir, out_dir, seeds = RAW_DIR, OUT_DIR, SEEDS
+    raw_dirs = {j: RAW_DIR for j in JUDGES}   # 평가자별 채점 기록 폴더
+    if cli.family:   # Gemini 평가자만 3.6 채점으로 바꾸고 나머지는 본 연구 그대로. HyperCLOVA는 넣지 않는다(본 연구와 같은 평가자 3명)
+        raw_dirs = {"gpt": RAW_DIR, "claude": RAW_DIR, "gemini": FAMILY_DIR / "raw"}
+        out_dir = FAMILY_DIR / "judged"
     selected = set(json.loads(SELECTION.read_text(encoding="utf-8"))["selected_question_ids"])
     if cli.pilot:
         raw_dir, out_dir, seeds = PILOT_DIR / "raw", PILOT_DIR / "judged", [42]
+        raw_dirs = {j: raw_dir for j in JUDGES}
         selected = set(sorted(selected)[:10])
 
     raw = {}   # (judge, seed, question_id) → 그 묶음의 채점 기록들(순서별)
-    for judge in JUDGES:
-        path = raw_dir / f"{judge}.jsonl"
+    for judge in raw_dirs:
+        path = raw_dirs[judge] / f"{judge}.jsonl"
         if not path.exists():
             print(f"[없음] {judge}: 아직 채점 기록이 없습니다")
             continue
         rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
         for r in rows:
             raw.setdefault((judge, r["seed"], r["question_id"]), []).append(r)
-        print(f"{judge}: {len(rows)}개 채점 기록")
+        print(f"{judge}: {len(rows)}개 채점 기록 ({path.parent.relative_to(ROOT)}, 모델 {sorted({r['judge_model'] for r in rows})})")
 
     out_dir.mkdir(parents=True, exist_ok=True)
     long_lines = ["judge,judge_model,teacher,seed,question_id,group_id,rotation,position,n_tokens,criterion,rank"]
@@ -73,7 +82,7 @@ def main():
                 if not row["in_judge_set"]:
                     continue
                 row["judges"] = {}
-                for judge in JUDGES:
+                for judge in raw_dirs:
                     records = sorted(raw.get((judge, s, row["id"]), []), key=lambda r: r["rotation"])
                     if not records:
                         continue
